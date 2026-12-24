@@ -25,6 +25,7 @@ textarea{width:100%;min-height:50vh;padding:0 16px;border:1px solid var(--line);
 .item{display:block;width:100%;text-align:left;margin-top:8px;padding:8px 14px;white-space:pre-wrap;overflow-wrap:anywhere}
 .item small{display:block;margin-top:8px;color:var(--kombu)}
 .item b{color:var(--kombu);display:block}
+select{font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);padding:4px}
 input{background:var(--paper);border:1px solid var(--line);padding:4px 8px;width:100%}
 details{margin-top:24px;color:var(--mute)}
 details input{margin-bottom:8px}
@@ -32,9 +33,10 @@ details input{margin-bottom:8px}
 </head>
 <body>
 <header>
-<button data-v="month">月曆</button><button data-v="day">單日</button><button data-v="years">十年誌</button>
+<button data-v="month">月曆</button><button data-v="day">單日</button><button data-v="years">十年誌</button><button data-v="search">搜尋</button>
 <span id="status"></span>
 </header>
+<p id="warn" role="alert"></p>
 <main id="main"></main>
 <details><summary>Google 試算表同步設定</summary>
 <input id="url" placeholder="Apps Script 網頁應用程式網址（結尾是 /exec）">
@@ -43,6 +45,18 @@ details input{margin-bottom:8px}
 </details>
 <details><summary>匯入舊日記</summary>
 <input id="file" type="file" accept=".txt,text/plain">
+</details>
+<details><summary>使用注意事項</summary>
+<p><b>可以直接在試算表寫嗎？</b><br>可以！到「日記」分頁寫就好，下次同步會自動抓回來。</p>
+<ul>
+<li>新增一天：加一列，日期打成 2026-12-24 這種格式，內容寫在「內容」欄。一天一列就好。</li>
+<li>加標籤：直接在「內容」裡打 #運動。只填「標籤」欄是沒有用的喔。</li>
+<li>改舊日記：改「內容」欄就好，「更新時間」不用理它。</li>
+<li>刪日記：把「內容」清空，那一列要留著。整列刪掉的話，日記工具裡還是看得到。</li>
+<li>同一天別兩邊一起改。萬一被蓋掉了，去「備份」分頁找找。</li>
+<li>正在大量同步時，先別動表格。</li>
+<li>想馬上看到表格的修改？重新打開日記就好。開著不動的話，大約 5 分鐘抓一次。</li>
+</ul>
 </details>
 <script>
 const $=s=>document.querySelector(s);
@@ -63,8 +77,32 @@ let picked=[];
 function load(k,d){try{return JSON.parse(localStorage.getItem(k))||d}catch(e){return d}}
 function store(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){status('⚠ 無法儲存到這台裝置')}}
 
-let db=load('diary',{}),cfg=load('diaryCfg',{}),view='day',cur=fmt(new Date()),tag='',busy=false,timer;
+let ready=false,idb,q='',ftag='',fyear='',db={},cfg=load('diaryCfg',{}),view='day',cur=fmt(new Date()),tag='',busy=false,timer;
 
+const req=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+function save(dates){
+  const fail=()=>{$('#warn').textContent='⚠ 這台裝置儲存失敗，請先確認已同步到試算表，不要關閉頁面。'};
+  try{
+    const tx=idb.transaction('entries','readwrite');
+    for(const d of dates)tx.objectStore('entries').put(db[d],d);
+    tx.onabort=fail;
+    return new Promise(ok=>{tx.oncomplete=()=>ok(true);tx.addEventListener('abort',()=>ok(false))});
+  }catch(e){fail();return Promise.resolve(false)}
+}
+async function init(){
+  try{
+    const open=indexedDB.open('diary',1);
+    open.onupgradeneeded=()=>open.result.createObjectStore('entries');
+    idb=await req(open);
+    const st=idb.transaction('entries').objectStore('entries');
+    const[keys,vals]=await Promise.all([req(st.getAllKeys()),req(st.getAll())]);
+    keys.forEach((k,i)=>db[k]=vals[i]);
+  }catch(e){return status('⚠ 無法開啟儲存空間，請不要用無痕模式')}
+  // 舊版資料搬家（原本的資料保留不刪）
+  if(!Object.keys(db).length){db=load('diary',{});if(!await save(Object.keys(db)))return}
+  navigator.storage?.persist?.();
+  ready=true;render();sync();
+}
 function status(s){$('#status').textContent=s}
 const written=()=>Object.keys(db).filter(d=>db[d].text.trim()).sort().reverse();
 const allTags=()=>[...new Set(written().flatMap(d=>tagsOf(db[d].text)))];
@@ -81,6 +119,10 @@ function render(){
     h=nav(cur+'（'+'日一二三四五六'[d.getDay()]+'）')
      +`<textarea id="text" maxlength="45000" placeholder="今天發生了什麼？">${esc(e.body)}</textarea><div class="row" id="picked" style="margin-top:12px"></div><div class="row" id="quick"></div>
      <div class="row"><input id="newtag" placeholder="輸入新標籤後按 Enter"></div>`;
+    if(cur===fmt(new Date())){
+      const past=written().filter(k=>k<cur&&k.slice(5)===cur.slice(5));
+      if(past.length)h+='<h2>那年今天</h2>'+past.map(k=>item(k,(y-k.slice(0,4))+' 年前・'+k)).join('');
+    }
   }else if(view==='month'){
     h=nav(y+' 年 '+(m+1)+' 月')+'<div class="grid">'+[...'日一二三四五六'].map(w=>`<span>${w}</span>`).join('')+'<span></span>'.repeat(new Date(y,m,1).getDay());
     for(let i=1;i<=new Date(y,m+1,0).getDate();i++){
@@ -90,6 +132,11 @@ function render(){
     }
     h+='</div><div class="row" style="margin-top:16px">'+allTags().map(t=>`<button data-tag="${esc(t)}" class="${t===tag?'on':''}">#${esc(t)}</button>`).join('')+'</div>';
     if(tag)h+=written().filter(k=>tagsOf(db[k].text).includes(tag)).map(k=>item(k)).join('');
+  }else if(view==='search'){
+    const opt=(list,sel,all)=>`<option value="">${all}</option>`+list.map(x=>`<option ${x===sel?'selected':''}>${esc(x)}</option>`).join('');
+    h=`<div class="row"><input id="q" type="search" placeholder="輸入關鍵字，空格可分開多個詞" value="${esc(q)}">
+    <select id="ftag" aria-label="標籤">${opt(allTags(),ftag,'全部標籤')}</select>
+    <select id="fyear" aria-label="年份">${opt([...new Set(written().map(k=>k.slice(0,4)))],fyear,'全部年份')}</select></div><div id="results"></div>`;
   }else{
     const md=cur.slice(5);
     const top=Math.max(new Date().getFullYear(),y);
@@ -101,7 +148,14 @@ function render(){
     }
   }
   $('#main').innerHTML=h;
+  if(view==='search')find();
   if(view==='day')quick();
+}
+function find(){
+  const words=q.toLowerCase().split(/\s+/).filter(Boolean);
+  if(!words.length&&!ftag&&!fyear)return $('#results').innerHTML='<p>輸入關鍵字，或選標籤、年份。</p>';
+  const hits=written().filter(k=>{const t=db[k].text.toLowerCase();return k.startsWith(fyear)&&(!ftag||tagsOf(db[k].text).includes(ftag))&&words.every(w=>t.includes(w))});
+  $('#results').innerHTML=`<p>找到 ${hits.length} 篇${hits.length>100?'，先顯示最新的 100 篇':''}</p>`+hits.slice(0,100).map(k=>item(k)).join('');
 }
 function quick(){
   $('#picked').innerHTML=picked.map(t=>`<button class="on" data-del="${esc(t)}" aria-label="移除標籤 ${esc(t)}">#${esc(t)} ×</button>`).join('');
@@ -110,7 +164,7 @@ function quick(){
 
 function edit(){
   db[cur]={text:join($('#text').value,picked),updatedAt:Date.now(),dirty:true};
-  store('diary',db);
+  save([cur]);
   status('已存在本機，等待同步');
   clearTimeout(timer);timer=setTimeout(sync,3000);
 }
@@ -127,7 +181,7 @@ function tidy(){
 }
 
 async function sync(){
-  if(busy)return;
+  if(busy||!ready)return;
   if(!cfg.url)return status('只存在本機（尚未設定同步）');
   if(!navigator.onLine)return status('離線中，連網後自動同步');
   busy=true;status('同步中…');
@@ -136,15 +190,16 @@ async function sync(){
     const res=await (await fetch(cfg.url,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({key:cfg.key,entries})})).json();
     if(!res.ok)throw new Error(res.error);
     const sent=Object.fromEntries(entries.map(e=>[e.date,e.updatedAt]));
-    let changed=false;
+    let changed=false;const touched=[];
     for(const r of res.entries){
       const l=db[r.date];
       if(l?.dirty&&l.updatedAt!==sent[r.date])continue; // 同步途中又改過，下次再傳
       if(!l||l.text!==r.text)changed=true;
-      db[r.date]={text:r.text,updatedAt:r.updatedAt};
+      if(l&&!l.dirty&&l.text===r.text&&l.updatedAt===r.updatedAt)continue;
+      db[r.date]={text:r.text,updatedAt:r.updatedAt};touched.push(r.date);
     }
-    store('diary',db);
-    if(changed&&!document.activeElement.matches('textarea,#newtag'))render();
+    save(touched);
+    if(changed&&!document.activeElement.matches('textarea,#newtag,#q,select'))render();
     const el=$('#text');
     if(el&&changed&&db[cur]&&!db[cur].dirty){const x=split(db[cur].text);picked=x.tags;if(x.body!==split(el.value).body)el.value=x.body;quick()}
     if(Object.values(db).some(x=>x.dirty)){clearTimeout(timer);timer=setTimeout(sync,3000)}
@@ -154,7 +209,7 @@ async function sync(){
 }
 
 document.addEventListener('click',e=>{
-  const b=e.target.closest('button');if(!b)return;
+  const b=e.target.closest('button');if(!b||!ready)return;
   const s=b.dataset;
   if(s.v)view=s.v;
   else if(s.d){cur=s.d;view='day'}
@@ -172,6 +227,11 @@ document.addEventListener('click',e=>{
 });
 document.addEventListener('input',e=>{if(e.target.id==='text')edit()});
 document.addEventListener('change',e=>{if(e.target.id==='text')tidy()});
+document.addEventListener('input',e=>{
+  const id=e.target.id;
+  if(id==='q')q=e.target.value;else if(id==='ftag')ftag=e.target.value;else if(id==='fyear')fyear=e.target.value;else return;
+  find();
+});
 document.addEventListener('keydown',e=>{
   if(e.target.id==='newtag'&&e.key==='Enter'&&!e.isComposing){addTag(e.target.value.replace(/[#＃\s]/g,''));e.target.value=''}
 });
@@ -187,7 +247,7 @@ function parseOld(raw){
   return Object.entries(out).map(([d,l])=>[d,l.join('\n').trim()]).filter(x=>x[1]);
 }
 $('#file').onchange=async e=>{
-  const f=e.target.files[0];if(!f)return;
+  const f=e.target.files[0];if(!f||!ready)return;
   const list=parseOld(await f.text());
   e.target.value='';
   if(!list.length)return alert('這個檔案裡找不到日記，請確認是舊 APP 匯出的 txt 檔。');
@@ -199,7 +259,7 @@ $('#file').onchange=async e=>{
     if(old.includes(text))continue;
     db[d]={text:old?old+'\n\n'+text:text,updatedAt:Date.now(),dirty:true};n++;
   }
-  store('diary',db);cur=days[0];view='day';render();
+  save(days);cur=days[0];view='day';render();
   alert(`已匯入 ${n} 天，略過 ${list.length-n} 天重複的內容。`);
   sync();
 };
@@ -208,7 +268,8 @@ $('#save').onclick=()=>{cfg={url:$('#url').value.trim(),key:$('#key').value};sto
 addEventListener('online',sync);
 addEventListener('focus',sync);
 setInterval(sync,300000);
-render();sync();
+init();
+if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js');
 </script>
 </body>
 </html>
