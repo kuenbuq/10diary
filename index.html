@@ -24,6 +24,7 @@ textarea{width:100%;min-height:50vh;padding:0 16px;border:1px solid var(--line);
 .grid button.today{outline:2px solid var(--kombu)}
 .item{display:block;width:100%;text-align:left;margin-top:8px;padding:8px 14px;white-space:pre-wrap;overflow-wrap:anywhere}
 .item small{display:block;margin-top:8px;color:var(--kombu)}
+mark{background:#ffe58a;color:#1f2b2a;border-radius:2px}
 .item b{color:var(--kombu);display:block}
 select{font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);padding:4px}
 input{background:var(--paper);border:1px solid var(--line);padding:4px 8px;width:100%}
@@ -41,7 +42,7 @@ details input{margin-bottom:8px}
 <details><summary>Google 試算表同步設定</summary>
 <input id="url" placeholder="Apps Script 網頁應用程式網址（結尾是 /exec）">
 <input id="key" type="password" placeholder="同步密碼（和 Code.gs 裡的 KEY 相同）">
-<button id="save">儲存並同步</button>
+<button id="save">儲存並同步</button> <button id="full">完整重新同步</button>
 </details>
 <details><summary>匯入舊日記</summary>
 <input id="file" type="file" accept=".txt,text/plain">
@@ -51,11 +52,12 @@ details input{margin-bottom:8px}
 <ul>
 <li>新增一天：加一列，日期打成 2026-12-24 這種格式，內容寫在「內容」欄。一天一列就好。</li>
 <li>加標籤：直接在「內容」裡打 #運動。只填「標籤」欄是沒有用的喔。</li>
-<li>改舊日記：改「內容」欄就好，「更新時間」不用理它。</li>
+<li>改舊日記：改「內容」欄就好，「更新時間」和「同步時間」不用理它。</li>
 <li>刪日記：把「內容」清空，那一列要留著。整列刪掉的話，日記工具裡還是看得到。</li>
 <li>同一天別兩邊一起改。萬一被蓋掉了，去「備份」分頁找找。</li>
 <li>正在大量同步時，先別動表格。</li>
 <li>想馬上看到表格的修改？重新打開日記就好。開著不動的話，大約 5 分鐘抓一次。</li>
+<li>表格改了、日記卻沒跟上？到同步設定按「完整重新同步」。</li>
 </ul>
 </details>
 <script>
@@ -100,13 +102,19 @@ async function init(){
   }catch(e){return status('⚠ 無法開啟儲存空間，請不要用無痕模式')}
   // 舊版資料搬家（原本的資料保留不刪）
   if(!Object.keys(db).length){db=load('diary',{});if(!await save(Object.keys(db)))return}
+  if(!Object.keys(db).length)delete cfg.since;
   navigator.storage?.persist?.();
   ready=true;render();sync();
 }
 function status(s){$('#status').textContent=s}
 const written=()=>Object.keys(db).filter(d=>db[d].text.trim()).sort().reverse();
 const allTags=()=>[...new Set(written().flatMap(d=>tagsOf(db[d].text)))];
-const item=(d,label)=>`<button class="item" data-d="${d}"><b>${label||d}</b>${db[d]?.text.trim()?esc(split(db[d].text).body)+'<small>'+split(db[d].text).tags.map(t=>'#'+esc(t)).join(' ')+'</small>':'這天還沒有紀錄'}</button>`;
+function hl(text,words){
+  if(!words.length)return esc(text);
+  const re=new RegExp('('+[...words].sort((a,b)=>b.length-a.length).map(w=>w.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('|')+')','gi');
+  return text.split(re).map((p,i)=>i%2?'<mark>'+esc(p)+'</mark>':esc(p)).join('');
+}
+const item=(d,label,words=[])=>`<button class="item" data-d="${d}"><b>${label||d}</b>${db[d]?.text.trim()?hl(split(db[d].text).body,words)+'<small>'+split(db[d].text).tags.map(t=>hl('#'+t,words)).join(' ')+'</small>':'這天還沒有紀錄'}</button>`;
 
 function nav(title){return `<div class="row"><button data-step="-1" aria-label="往前">‹</button><h2>${title}</h2><button data-step="1" aria-label="往後">›</button><button data-today>今天</button></div>`}
 
@@ -155,7 +163,7 @@ function find(){
   const words=q.toLowerCase().split(/\s+/).filter(Boolean);
   if(!words.length&&!ftag&&!fyear)return $('#results').innerHTML='<p>輸入關鍵字，或選標籤、年份。</p>';
   const hits=written().filter(k=>{const t=db[k].text.toLowerCase();return k.startsWith(fyear)&&(!ftag||tagsOf(db[k].text).includes(ftag))&&words.every(w=>t.includes(w))});
-  $('#results').innerHTML=`<p>找到 ${hits.length} 篇${hits.length>100?'，先顯示最新的 100 篇':''}</p>`+hits.slice(0,100).map(k=>item(k)).join('');
+  $('#results').innerHTML=`<p>找到 ${hits.length} 篇${hits.length>100?'，先顯示最新的 100 篇':''}</p>`+hits.slice(0,100).map(k=>item(k,'',ftag?[...words,'#'+ftag]:words)).join('');
 }
 function quick(){
   $('#picked').innerHTML=picked.map(t=>`<button class="on" data-del="${esc(t)}" aria-label="移除標籤 ${esc(t)}">#${esc(t)} ×</button>`).join('');
@@ -187,7 +195,7 @@ async function sync(){
   busy=true;status('同步中…');
   try{
     const entries=Object.entries(db).filter(([,e])=>e.dirty).map(([date,e])=>({date,text:e.text,tags:tagsOf(e.text).join(','),updatedAt:e.updatedAt})).slice(0,200);
-    const res=await (await fetch(cfg.url,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({key:cfg.key,entries})})).json();
+    const res=await (await fetch(cfg.url,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({key:cfg.key,since:cfg.since||0,entries})})).json();
     if(!res.ok)throw new Error(res.error);
     const sent=Object.fromEntries(entries.map(e=>[e.date,e.updatedAt]));
     let changed=false;const touched=[];
@@ -198,7 +206,7 @@ async function sync(){
       if(l&&!l.dirty&&l.text===r.text&&l.updatedAt===r.updatedAt)continue;
       db[r.date]={text:r.text,updatedAt:r.updatedAt};touched.push(r.date);
     }
-    save(touched);
+    if(await save(touched)&&res.now){cfg.since=res.now;store('diaryCfg',cfg)}
     if(changed&&!document.activeElement.matches('textarea,#newtag,#q,select'))render();
     const el=$('#text');
     if(el&&changed&&db[cur]&&!db[cur].dirty){const x=split(db[cur].text);picked=x.tags;if(x.body!==split(el.value).body)el.value=x.body;quick()}
@@ -265,6 +273,7 @@ $('#file').onchange=async e=>{
 };
 $('#url').value=cfg.url||'';$('#key').value=cfg.key||'';
 $('#save').onclick=()=>{cfg={url:$('#url').value.trim(),key:$('#key').value};store('diaryCfg',cfg);sync()};
+$('#full').onclick=()=>{delete cfg.since;store('diaryCfg',cfg);sync()};
 addEventListener('online',sync);
 addEventListener('focus',sync);
 setInterval(sync,300000);
