@@ -25,6 +25,7 @@ textarea{width:100%;min-height:50vh;padding:0 16px;border:1px solid var(--line);
 .item{display:block;width:100%;text-align:left;margin-top:8px;padding:8px 14px;white-space:pre-wrap;overflow-wrap:anywhere}
 .item small{display:block;margin-top:8px;color:var(--kombu)}
 mark{background:#ffe58a;color:#1f2b2a;border-radius:2px}
+h2 small{font-size:14px;font-weight:normal;color:var(--mute);white-space:nowrap}
 .item b{color:var(--kombu);display:block}
 select{font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);padding:4px}
 input{background:var(--paper);border:1px solid var(--line);padding:4px 8px;width:100%}
@@ -109,12 +110,24 @@ async function init(){
 function status(s){$('#status').textContent=s}
 const written=()=>Object.keys(db).filter(d=>db[d].text.trim()).sort().reverse();
 const allTags=()=>[...new Set(written().flatMap(d=>tagsOf(db[d].text)))];
+const week=k=>'（'+'日一二三四五六'[parse(k).getDay()]+'）';
+function lunar(k){
+  try{
+    const d=parse(k);d.setHours(12);
+    const p=new Intl.DateTimeFormat('en-u-ca-chinese',{month:'numeric',day:'numeric'}).formatToParts(d);
+    const m=p.find(x=>x.type==='month').value,n=+p.find(x=>x.type==='day').value;
+    const month=['正','二','三','四','五','六','七','八','九','十','冬','臘'][parseInt(m,10)-1];
+    const one='一二三四五六七八九十';
+    const day=n<=10?'初'+one[n-1]:n<20?'十'+one[n-11]:n===20?'二十':n<30?'廿'+one[n-21]:'三十';
+    return month?'農曆'+(/bis|L/i.test(m)?'閏':'')+month+'月'+day:'';
+  }catch(e){return''}
+}
 function hl(text,words){
   if(!words.length)return esc(text);
   const re=new RegExp('('+[...words].sort((a,b)=>b.length-a.length).map(w=>w.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('|')+')','gi');
   return text.split(re).map((p,i)=>i%2?'<mark>'+esc(p)+'</mark>':esc(p)).join('');
 }
-const item=(d,label,words=[])=>`<button class="item" data-d="${d}"><b>${label||d}</b>${db[d]?.text.trim()?hl(split(db[d].text).body,words)+'<small>'+split(db[d].text).tags.map(t=>hl('#'+t,words)).join(' ')+'</small>':'這天還沒有紀錄'}</button>`;
+const item=(d,label,words=[])=>`<button class="item" data-d="${d}"><b>${label||d}${week(d)}</b>${db[d]?.text.trim()?hl(split(db[d].text).body,words)+'<small>'+split(db[d].text).tags.map(t=>hl('#'+t,words)).join(' ')+'</small>':'這天還沒有紀錄'}</button>`;
 
 function nav(title){return `<div class="row"><button data-step="-1" aria-label="往前">‹</button><h2>${title}</h2><button data-step="1" aria-label="往後">›</button><button data-today>今天</button></div>`}
 
@@ -124,7 +137,7 @@ function render(){
   let h='';
   if(view==='day'){
     const e=split(db[cur]?.text||'');picked=e.tags;
-    h=nav(cur+'（'+'日一二三四五六'[d.getDay()]+'）')
+    h=nav(cur+week(cur)+' <small>'+lunar(cur)+'</small>')
      +`<textarea id="text" maxlength="45000" placeholder="今天發生了什麼？">${esc(e.body)}</textarea><div class="row" id="picked" style="margin-top:12px"></div><div class="row" id="quick"></div>
      <div class="row"><input id="newtag" placeholder="輸入新標籤後按 Enter"></div>`;
     if(cur===fmt(new Date())){
